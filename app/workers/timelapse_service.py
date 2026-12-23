@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 import contextlib
 
-from app.clients.camera_manager import CameraManager, CameraManagerSettings
+from app.clients.camera_manager import Camera, CameraManager, CameraManagerSettings
 from app.core import config
 from app.crud import camera_crud, job_crud, timelapse_crud
 from app.crud.fetch_settings_crud import fetch_settings_crud
@@ -537,6 +537,25 @@ class TimelapseService:
             if isinstance(result, Exception):
                 logger.error("Roll-up failed", extra={"error": str(result)})
 
+    async def _current_cameras(self) -> list[Camera]:
+        """The camera list, asked for afresh on every run (fork).
+
+        This service's camera manager lives as long as the process, so its cached list never
+        gained a camera adopted after start: that camera was captured but got no daily
+        timelapse. If Protect cannot be reached, the last known list is better than no run.
+        """
+        try:
+            return await self.camera_manager.get_cameras(force_refresh=True)
+        except Exception as e:
+            known = self.camera_manager.cameras
+            if not known:
+                raise
+            logger.warning(
+                "Could not refresh cameras; using the last known list",
+                extra={"error": str(e), "camera_count": len(known)},
+            )
+            return known
+
     async def _create_timelapses_for_date(
         self,
         target_date: datetime,
@@ -562,7 +581,7 @@ class TimelapseService:
         # Ensure semaphore is initialized (thread-safe)
         await self._ensure_semaphore(settings.concurrent_jobs)
         # Get list of cameras
-        cameras = await self.camera_manager.get_cameras()
+        cameras = await self._current_cameras()
 
         if not cameras:
             logger.info("No cameras available for timelapse creation")
